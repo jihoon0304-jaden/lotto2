@@ -83,8 +83,13 @@ body{font-family:-apple-system,'Malgun Gothic',sans-serif;background:#0a0a1a;col
 
 <div id="lockScreen" class="lock-screen">
   <h2>🔒 관리자 전용</h2>
-  <div><input type="password" id="adminPw" placeholder="비밀번호 입력" onkeypress="if(event.key==='Enter')checkAdminPw()"></div>
-  <button onclick="checkAdminPw()">확인</button>
+  <div id="lockLoginBox" style="display:none">
+    <div><input type="email" id="adminEmail" placeholder="관리자 이메일" autocomplete="username" style="width:220px"></div>
+    <div><input type="password" id="adminPass" placeholder="비밀번호" autocomplete="current-password" onkeypress="if(event.key==='Enter')loginAdmin()" style="width:220px"></div>
+    <button onclick="loginAdmin()">로그인</button>
+    <div style="margin-top:10px"><button onclick="loginAdminGoogle()" style="background:#4285f4">Google 계정으로 로그인</button></div>
+  </div>
+  <div id="lockNotice" style="color:#888;font-size:12px;line-height:1.9;max-width:360px;margin:0 auto"></div>
   <div id="lockError" class="error"></div>
 </div>
 
@@ -94,6 +99,7 @@ body{font-family:-apple-system,'Malgun Gothic',sans-serif;background:#0a0a1a;col
   <div class="header">
     <h1>🛡️ <span>관리자</span> 대시보드</h1>
     <div class="sub">AI 로또 분석기 백엔드 관리</div>
+    <div class="sub" style="margin-top:6px"><span id="adminWho"></span><button class="btn btn-sm btn-gray" style="margin-left:6px;padding:2px 8px" onclick="logoutAdmin()">로그아웃</button></div>
   </div>
 
   <!-- 탭 메뉴 -->
@@ -286,19 +292,120 @@ body{font-family:-apple-system,'Malgun Gothic',sans-serif;background:#0a0a1a;col
 var allData = [];
 var allUsers = [];
 var allUserNumbers = {};
-var ADMIN_PASSWORD = '1214'; // ⭐ 비밀번호 변경하세요!
 var firebaseLoaded = false;
+var adminUser = null;
+var adminAuth = null;
+var authModules = null;
 
-// ============ 관리자 비밀번호 ============
-function checkAdminPw(){
-  if(document.getElementById('adminPw').value === ADMIN_PASSWORD){
-    document.getElementById('lockScreen').style.display='none';
-    document.getElementById('adminMain').style.display='block';
-    initAdmin();
-  } else {
-    document.getElementById('lockError').textContent='비밀번호가 틀렸습니다';
+// ============ 관리자 인증 (Firebase Auth) ============
+// 공개 소스에 비밀번호를 두지 않습니다. Firebase Authentication으로 로그인한 뒤,
+// 아래 ADMIN_EMAILS에 등록된 이메일의 계정만 관리자 화면을 열 수 있습니다.
+// 설정 방법: Firebase 콘솔 > Authentication 에서 Google 또는 이메일/비밀번호 로그인을 켜고,
+//            관리자로 사용할 계정의 이메일을 ADMIN_EMAILS 배열에 넣어 주세요.
+//            (배열이 비어 있으면 관리자 로그인은 차단됩니다.)
+var ADMIN_EMAILS = ['jihoon0304@gmail.com'];
+var FIREBASE_CONFIG = {
+  apiKey:"AIzaSyBdLvfI1ItgRLtGs1qFLBMjZIn3tPaI3Nw",
+  authDomain:"lottl-jihoon.firebaseapp.com",
+  projectId:"lottl-jihoon",
+  storageBucket:"lottl-jihoon.firebasestorage.app",
+  messagingSenderId:"814020270032",
+  appId:"1:814020270032:web:e4895c727d7d1e00ed0bd5"
+};
+
+function lockMsg(id, msg){ var el=document.getElementById(id); if(el) el.innerHTML=msg||''; }
+
+async function getFirebaseApp(appMod){
+  var apps=(appMod.getApps?appMod.getApps():[]);
+  return apps.length?apps[0]:appMod.initializeApp(FIREBASE_CONFIG);
+}
+
+function allowedEmails(){
+  return ADMIN_EMAILS.map(function(e){return String(e).trim().toLowerCase();}).filter(Boolean);
+}
+
+async function initAdminAuth(){
+  var allowed=allowedEmails();
+  if(!allowed.length){
+    document.getElementById('lockLoginBox').style.display='none';
+    lockMsg('lockNotice','관리자 로그인이 아직 설정되지 않았습니다.<br><br>공개 소스에 비밀번호를 두지 않도록 Firebase 로그인으로 전환했습니다.<br>Firebase 콘솔 &gt; Authentication 에서 로그인 방법을 켜고,<br>admin.html 소스의 ADMIN_EMAILS 에 관리자 이메일을 추가하면<br>로그인할 수 있습니다.');
+    return;
+  }
+  document.getElementById('lockLoginBox').style.display='block';
+  try{
+    var appMod=await import("https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js");
+    var authMod=await import("https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js");
+    authModules=authMod;
+    var app=await getFirebaseApp(appMod);
+    adminAuth=authMod.getAuth(app);
+    authMod.onAuthStateChanged(adminAuth,function(user){
+      if(user && allowedEmails().indexOf(String(user.email||'').toLowerCase())>=0){
+        adminUser=user;
+        unlockAdmin();
+      } else if(user){
+        lockMsg('lockError','이 계정은 관리자로 등록되어 있지 않습니다.');
+        authMod.signOut(adminAuth);
+      }
+    });
+  }catch(e){
+    lockMsg('lockError','로그인 모듈을 불러오지 못했습니다: '+e.message);
   }
 }
+
+function authErrorText(code){
+  var m={
+    'auth/invalid-credential':'이메일 또는 비밀번호가 틀렸습니다.',
+    'auth/invalid-email':'이메일 형식이 올바르지 않습니다.',
+    'auth/user-not-found':'등록되지 않은 계정입니다.',
+    'auth/wrong-password':'이메일 또는 비밀번호가 틀렸습니다.',
+    'auth/too-many-requests':'시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.',
+    'auth/operation-not-allowed':'Firebase 콘솔에서 이 로그인 방법이 꺼져 있습니다.',
+    'auth/popup-closed-by-user':'로그인 창이 닫혔습니다.',
+    'auth/unauthorized-domain':'이 도메인이 Firebase 승인 도메인에 없습니다.',
+    'auth/network-request-failed':'네트워크 오류입니다. 다시 시도해 주세요.'
+  };
+  return m[code]||('로그인 실패: '+(code||'알 수 없는 오류'));
+}
+
+async function loginAdmin(){
+  lockMsg('lockError','');
+  if(!adminAuth) return;
+  var email=document.getElementById('adminEmail').value.trim();
+  var pass=document.getElementById('adminPass').value;
+  if(!email || !pass){ lockMsg('lockError','이메일과 비밀번호를 입력해 주세요.'); return; }
+  try{
+    await authModules.signInWithEmailAndPassword(adminAuth,email,pass);
+  }catch(e){
+    lockMsg('lockError',authErrorText(e.code));
+  }
+}
+
+async function loginAdminGoogle(){
+  lockMsg('lockError','');
+  if(!adminAuth) return;
+  try{
+    await authModules.signInWithPopup(adminAuth,new authModules.GoogleAuthProvider());
+  }catch(e){
+    lockMsg('lockError',authErrorText(e.code));
+  }
+}
+
+async function logoutAdmin(){
+  if(adminAuth && authModules){ try{ await authModules.signOut(adminAuth); }catch(e){} }
+  adminUser=null;
+  document.getElementById('adminMain').style.display='none';
+  document.getElementById('lockScreen').style.display='block';
+}
+
+function unlockAdmin(){
+  document.getElementById('lockScreen').style.display='none';
+  document.getElementById('adminMain').style.display='block';
+  var who=document.getElementById('adminWho');
+  if(who) who.textContent=(adminUser && adminUser.email)?adminUser.email:'';
+  initAdmin();
+}
+
+document.addEventListener('DOMContentLoaded',initAdminAuth);
 
 // ============ 탭 전환 ============
 function showTab(name){
@@ -340,7 +447,7 @@ async function loadFirebase(){
   try{
     var appMod=await import("https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js");
     var fsMod=await import("https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js");
-    var app=appMod.initializeApp({apiKey:"AIzaSyBdLvfI1ItgRLtGs1qFLBMjZIn3tPaI3Nw",authDomain:"lottl-jihoon.firebaseapp.com",projectId:"lottl-jihoon",storageBucket:"lottl-jihoon.firebasestorage.app",messagingSenderId:"814020270032",appId:"1:814020270032:web:e4895c727d7d1e00ed0bd5"});
+    var app=await getFirebaseApp(appMod);
     var db=fsMod.getFirestore(app);
     window.fb={db:db,collection:fsMod.collection,doc:fsMod.doc,setDoc:fsMod.setDoc,getDocs:fsMod.getDocs,deleteDoc:fsMod.deleteDoc};
     firebaseLoaded=true;
